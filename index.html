@@ -403,6 +403,14 @@ body.drop #stage::after{
       <div class="seg grow" id="segDir">
         <button data-v="v">세로</button>
         <button data-v="h">가로</button>
+        <button data-v="g">바둑판</button>
+      </div>
+    </div>
+    <div class="row" id="rowCols"><label>한 줄에</label>
+      <div class="seg grow" id="segCols">
+        <button data-v="2">2장</button>
+        <button data-v="3">3장</button>
+        <button data-v="4">4장</button>
       </div>
     </div>
     <div class="row"><label>크기</label>
@@ -805,7 +813,8 @@ function coverFromRect(L,src,rect){
 
 /* 이어붙이기 배치 계산.
    items: [{id,w,h}] (배치할 순서대로)
-   opts : {dir:'v'|'h', sizeMode:'original'|'max'|'min', align:'start'|'center'|'end', gap, margin, pad:{t,r,b,l}} */
+   opts : {dir:'v'|'h'|'g', cols, cell, sizeMode:'original'|'max'|'min', align:'start'|'center'|'end', gap, margin, pad:{t,r,b,l}}
+   cols 와 cell 은 바둑판('g')에서만 쓴다. */
 function computeStitch(items, opts){
   opts = opts||{};
   const dir = opts.dir||'v';
@@ -815,6 +824,22 @@ function computeStitch(items, opts){
   const margin = Math.max(0, opts.margin||0);
   const pad = opts.pad||{t:0,r:0,b:0,l:0};
   if(!items.length) return {placements:[], canvas:{w:0,h:0}};
+
+  if(dir==='g'){
+    const cols=Math.min(Math.max(1,opts.cols||2),items.length), rows=Math.ceil(items.length/cols);
+    const cell=opts.cell||gridCell(items,sizeMode);
+    return {
+      placements:items.map(function(it,i){
+        // 원본 유지가 아니면 비율을 지키며 칸 안에 꽉 차게 맞춘다. 어떤 경우에도 사진을 자르지 않는다
+        const s=sizeMode==='original' ? 1 : Math.min(cell.w/it.w, cell.h/it.h);
+        const w=Math.max(1,Math.round(it.w*s)), h=Math.max(1,Math.round(it.h*s));
+        return {id:it.id, w:w, h:h,
+          x:margin+pad.l+(i%cols)*(cell.w+gap)+alignOffset(cell.w-w,align),
+          y:margin+pad.t+Math.floor(i/cols)*(cell.h+gap)+alignOffset(cell.h-h,align)};
+      }),
+      canvas:{w:cols*cell.w+(cols-1)*gap+margin*2+pad.l+pad.r, h:rows*cell.h+(rows-1)*gap+margin*2+pad.t+pad.b}
+    };
+  }
 
   const cross = items.map(function(i){ return dir==='v' ? i.w : i.h; });
   let target = null;
@@ -842,6 +867,11 @@ function computeStitch(items, opts){
   const cw=(dir==='v'?crossMax:mainTotal)+margin*2+pad.l+pad.r;
   const ch=(dir==='v'?mainTotal:crossMax)+margin*2+pad.t+pad.b;
   return {placements:placements, canvas:{w:cw, h:ch}};
+}
+/* 바둑판 칸 크기. 모든 칸이 같으며 'min' 이면 가장 작은 폭·높이, 그 외에는 가장 큰 폭·높이 */
+function gridCell(items, sizeMode){
+  const pick=sizeMode==='min' ? Math.min : Math.max;
+  return {w:pick.apply(null,items.map(function(i){ return i.w; })), h:pick.apply(null,items.map(function(i){ return i.h; }))};
 }
 function alignOffset(free, align){
   return align==='start' ? 0 : align==='end' ? free : Math.round(free/2);
@@ -1024,7 +1054,7 @@ function fmtBytes(b){
 /* ─────────────────────────────────────────────────────────────
    상태
    ───────────────────────────────────────────────────────────── */
-const APP_VERSION = '2.2.1';
+const APP_VERSION = '2.3.0';
 const SLOP      = 8;     // 이 거리(화면 px) 이상 움직여야 드래그로 판정
 const TOUCH_R   = 24;    // 핸들 터치 반경 (화면 px)
 const UNDO_MAX  = 40;
@@ -1037,7 +1067,7 @@ const S = {
   canvas:{ w:0, h:0, bg:'#ffffff', transparent:false },
   layers:[],            // 아래→위. 사진끼리의 순서가 곧 이어붙이는 순서
   sel:null,
-  stitch:{ dir:'v', sizeMode:'original', align:'center', gap:0, margin:0, pad:{t:0,r:0,b:0,l:0} },
+  stitch:{ dir:'v', cols:2, sizeMode:'original', align:'center', gap:0, margin:0, pad:{t:0,r:0,b:0,l:0} },
   manual:{ photo:false, canvas:false },   // 이어붙인 결과를 직접 편집했는지
   view:{ scale:1, x:0, y:0, fit:'all' },
   mode:'edit',          // 'edit' | 'cover' | 'crop'
@@ -1323,7 +1353,16 @@ async function relayout(mutate, opt){
 }
 /* 직접 편집한 배치는 그대로 두고 끝에 이어서 추가한다. */
 function appendPhotos(list){
-  const v=S.stitch.dir==='v', m=S.stitch.margin;
+  const o=S.stitch, v=o.dir==='v', m=o.margin;
+  if(o.dir==='g'){                              // 바둑판은 기존 사진과 같은 칸 크기로 아래에 새 줄을 만든다
+    const cell=gridCell(imageLayers().concat(list).map(stitchItem),o.sizeMode);
+    const r=computeStitch(list.map(stitchItem),{dir:'g',cols:o.cols,cell:cell,sizeMode:o.sizeMode,align:o.align,gap:o.gap});
+    const top=S.canvas.h-m+o.gap;
+    list.forEach(function(L,i){ const p=r.placements[i]; setOuterSize(L,p.w,p.h); placeByBounds(L,m+p.x,top+p.y); });
+    S.canvas.w=Math.max(S.canvas.w,r.canvas.w+m*2); S.canvas.h=top+r.canvas.h+m;
+    insertPhotos(list);
+    return;
+  }
   list.forEach(function(L){
     const it=stitchItem(L), avail=Math.max(1,(v?S.canvas.w:S.canvas.h)-m*2);
     const k=S.stitch.sizeMode==='original' ? 1 : avail/(v?it.w:it.h);
@@ -1839,12 +1878,13 @@ function updateHeader(){
   g.firstElementChild.style.width=(budgetRatio(w,h)*100).toFixed(1)+'%';
 }
 function syncStitch(){
-  const o=S.stitch, v=o.dir==='v', has=imageLayers().length>0;
-  segSet('segDir',o.dir); segSet('segSize',o.sizeMode); segSet('segAlign',o.align);
-  $('segSize').children[1].textContent=v?'넓은 폭에 맞춤':'큰 높이에 맞춤';
-  $('segSize').children[2].textContent=v?'좁은 폭에 맞춤':'작은 높이에 맞춤';
-  $('segAlign').children[0].textContent=v?'왼쪽':'위';
-  $('segAlign').children[2].textContent=v?'오른쪽':'아래';
+  const o=S.stitch, has=imageLayers().length>0;
+  const names={ v:['넓은 폭에 맞춤','좁은 폭에 맞춤','왼쪽','오른쪽'], h:['큰 높이에 맞춤','작은 높이에 맞춤','위','아래'],
+                g:['큰 칸에 맞춤','작은 칸에 맞춤','왼쪽 위','오른쪽 아래'] }[o.dir];
+  segSet('segDir',o.dir); segSet('segCols',o.cols); segSet('segSize',o.sizeMode); segSet('segAlign',o.align);
+  $('rowCols').hidden=o.dir!=='g';
+  $('segSize').children[1].textContent=names[0]; $('segSize').children[2].textContent=names[1];
+  $('segAlign').children[0].textContent=names[2]; $('segAlign').children[2].textContent=names[3];
   setVal('inGap',o.gap); setVal('inMargin',o.margin);
   $('btnAdd').hidden=has; $('stripBox').hidden=!has; $('photoTools').hidden=!has;
   $('manualBox').hidden=!isManual();
@@ -1984,6 +2024,9 @@ $('fileIn').addEventListener('change', function(e){
   const set=function(){ const v=readPx(k[0]); return S.stitch[k[1]]===v ? null : relayout(function(){ S.stitch[k[1]]=v; },{key:k[1]}); };
   $(k[0]).addEventListener('input', function(){ if(!isManual()) set(); });
   $(k[0]).addEventListener('change', async function(){ await set(); $(k[0]).value=S.stitch[k[1]]; });
+});
+segWire('segCols', function(v){
+  if(S.stitch.cols!==Number(v)) relayout(function(){ S.stitch.cols=Number(v); }, {fit:true});
 });
 $('btnStitch').addEventListener('click', function(){ relayout(function(){},{fit:true}); });
 $('btnReverse').addEventListener('click', function(){
@@ -2711,6 +2754,7 @@ async function resumeDraft(){
   }
   busy(false);
   S.canvas=st.canvas; S.stitch=st.stitch; S.manual=st.manual;
+  if(!S.stitch.cols) S.stitch.cols=2;           // 2.2 이하에서 보관한 작업에는 없는 값
   S.layers=st.layers.filter(function(l){ return l.type!=='image'||ASSETS.has(l.asset); });
   fitView('all'); syncAll(); render();
   toast(lost?'사진 '+lost+'장은 열지 못했습니다':'보관된 작업을 불러왔습니다');
